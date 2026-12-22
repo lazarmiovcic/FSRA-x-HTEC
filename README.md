@@ -1,3 +1,54 @@
+# FS Electric simulator · FSRA × HTEC
+
+Interaktivna nadogradnja [TUMFTM simulatora](https://github.com/TUMFTM/laptime-simulation) za poređenje raspodjele obrtnog momenta i veličine baterije Formula Student Electric bolida. Aplikacija povezuje crtanje staze, numerički proračun kruga i 2D prikaz telemetrije.
+
+## Pokretanje
+
+U terminalu (macOS ili Linux, Python 3.11):
+
+```bash
+git clone https://github.com/lazarmiovcic/FSRA-x-HTEC.git
+cd FSRA-x-HTEC
+python3.11 -m venv .venv
+.venv/bin/python -m pip install numpy==1.26.4 scipy==1.17.1 matplotlib==3.10.8
+.venv/bin/python app.py --port 0 --open
+```
+
+Ako se pregledač ne otvori automatski, otvori adresu koju terminal ispiše. Opcija `--port 0` bira slobodan port. Satelitska mapa koristi Leaflet i Esri World Imagery i zahtijeva internet. Probna staza i Skidpad dostupni su i bez mape. Originalni TUMFTM alati imaju zasebne zavisnosti u [requirements.txt](requirements.txt).
+
+## Demo
+
+1. **Probna staza** učitava ugrađeni, računski generisan oval. Krug od 224 m čine dvije ravnine od po 72 m i dva polukruga dužine po 40 m. Za stazu po izboru iscrtaj najmanje četiri tačke središnje linije na mapi i klikni **Simuliraj stazu**. Aplikacija pretvara GPS koordinate u lokalne metre, zatvara putanju i računa zakrivljenost. Putanja se može uvesti ili izvesti kao CSV, a njena zakrivljenost može se minimizovati unutar koridora zadate širine.
+2. **2D vožnja** prikazuje brzinu, snagu baterije, četiri obrtna momenta i moment skretanja. **QSS** računa profil brzine duž putanje. **Double-track** simulira upravljanje, zakretanje karoserije i bočno klizanje pneumatika. Poređenje koristi isti 4WD bolid sa fiksnom i adaptivnom raspodjelom, uz zajednički limit od 80 kW na strani baterije.
+3. **Skidpad** simulira dva desna pa dva lijeva kruga. Panel za bodovanje koristi vrijeme drugog i četvrtog kruga, kazne i najbrže korigovano vrijeme discipline kao referencu koju korisnik unosi. Korigovano vrijeme ekipe je prosjek dva mjerena kruga uvećan za kazne, uključujući 0,2 s po oborenom čunju. Panel prikazuje do 50 poena za manual EV.
+4. **Endurance · izbor baterije** poredi pakete od 96s2p do 96s9p za zadatu masu bolida bez baterije i dužinu vožnje. Model prati napunjenost, pad napona, zagrijavanje i dostupnu snagu. Rezultati izdvajaju najlakši testirani paket koji završava i najbrži testirani paket koji završava.
+
+### Rezultat sa probne staze
+
+Za reprodukciju izaberi **QSS**, masu **300 kg** i **Probna staza**, uz isključenu optimizaciju putanje.
+
+| Raspodjela momenta | Vrijeme kruga | Potrošnja po krugu |
+| --- | ---: | ---: |
+| Fiksna | 12,704 s | 88,48 Wh |
+| Adaptivna | 12,564 s | 91,34 Wh |
+
+Prikazani podaci dolaze iz simulacije sa ilustrativnim parametrima. Za primjenu na stvarnom bolidu potrebni su izmjereni parametri i provjera prema telemetriji.
+
+### Izvoz 2D animacije
+
+```bash
+.venv/bin/python live_2d_sim.py --output fs-electric.gif
+```
+
+Za animaciju uvezene staze dodaj `--track custom_map_track.csv`.
+
+## Licenca i originalna dokumentacija
+
+Projekat se zasniva na radu TUMFTM tima. [Licenca LGPL-3.0](LICENSE).
+
+<details>
+<summary>Originalna TUMFTM dokumentacija</summary>
+
 # Introduction
 This repository contains a quasi-steady-state lap time simulation implemented in Python. It can be used to evaluate the
 effect of various vehicle parameters on lap time and energy consumption. To generate a proper raceline for a given race
@@ -125,3 +176,5 @@ booktitle = {2019 Fourteenth International Conference on Ecological Vehicles and
 * Time-discrete race simulator: https://github.com/heilmeiera/time-discrete-race-simulator
 * Race track database: https://github.com/TUMFTM/racetrack-database
 * Formula 1 timing database: https://github.com/TUMFTM/f1-timing-database
+
+</details>
