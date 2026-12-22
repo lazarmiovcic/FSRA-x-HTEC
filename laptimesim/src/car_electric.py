@@ -27,7 +27,7 @@ class CarElectric(Car):
     # CONSTRUCTOR ------------------------------------------------------------------------------------------------------
     # ------------------------------------------------------------------------------------------------------------------
 
-    def __init__(self, parfilepath: str):
+    def __init__(self, parfilepath: str, mass=None):
 
         # load vehicle parameters
         parser = configparser.ConfigParser()
@@ -36,6 +36,10 @@ class CarElectric(Car):
             raise RuntimeError('Specified config file does not exist or is empty!')
 
         pars_veh_tmp = json.loads(parser.get('VEH_PARS', 'veh_pars'))
+        if mass is not None:
+            if not math.isfinite(mass) or mass <= 0.0:
+                raise ValueError("Vehicle mass must be positive and finite.")
+            pars_veh_tmp["general"]["m"] = mass
 
         # unit conversions
         for i, item in enumerate(pars_veh_tmp["gearbox"]["n_shift"]):
@@ -126,6 +130,33 @@ class CarElectric(Car):
                                            es=np.inf)[1]
 
         return m_requ, 0.0, m_e_motor
+
+    def wheel_drive_torques(self, mode, vel, n, a_x, a_y, mu, throttle, requested_force):
+        """Return motor-shaft torques in Nm, in wheel order FL, FR, RL, RR."""
+        from laptimesim.src.torque_vectoring import allocate_forces
+
+        engine = self.pars_engine
+        if engine["topology"] != "AWD":
+            raise ValueError("Four-motor torque vectoring requires AWD.")
+
+        torque_per_force = self.calc_m_requ(f_x=1.0, vel=vel)
+        pack_limit = engine["battery_power_max"]
+        mechanical_power = min(engine["pow_e_motor"], pack_limit * engine["eta_e_motor"])
+        angular_speed = 2.0 * math.pi * n
+        power_torque = mechanical_power / angular_speed if angular_speed > 0.0 else math.inf
+        total_torque = min(engine["torque_e_motor_max"], power_torque)
+        throttle = min(1.0, max(0.0, throttle))
+        total_force = min(requested_force, throttle * total_torque / torque_per_force)
+        motor_force = engine["torque_per_motor_max"] / torque_per_force
+
+        tire_potentials = np.asarray(self.tire_force_pots(vel=vel, a_x=a_x, a_y=a_y, mu=mu)).reshape(4, 3)
+        general = self.pars_general
+        forces = allocate_forces(
+            mode, tire_potentials[:, 0], tire_potentials[:, 1], general["m"] * a_y,
+            (general["lf"], general["lr"]), (general["sf"], general["sr"]),
+            motor_force, total_force, self.pars_tires["tire_model_exp"], engine["max_drive_yaw_moment"],
+        )
+        return forces * torque_per_force
 
 
 # ----------------------------------------------------------------------------------------------------------------------

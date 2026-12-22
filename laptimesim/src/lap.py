@@ -43,7 +43,8 @@ class Lap(object):
                  "__fuel_cons_cl",
                  "__e_cons_cl",
                  "__tire_loads",
-                 "__e_es_to_e_motor_max")
+                 "__e_es_to_e_motor_max",
+                 "wheel_motor_torques")
 
     # ------------------------------------------------------------------------------------------------------------------
     # CONSTRUCTOR ------------------------------------------------------------------------------------------------------
@@ -80,6 +81,7 @@ class Lap(object):
         self.fuel_cons_cl = np.zeros(trackobj.no_points_cl)     # [kg] consumed fuel mass until current point
         self.e_cons_cl = np.zeros(trackobj.no_points_cl)        # [J] consumed energy until current point
         self.tire_loads = np.zeros((trackobj.no_points, 4))     # [N] tire loads [FL, FR, RL, RR]
+        self.wheel_motor_torques = np.zeros((trackobj.no_points, 4))  # [Nm] motor-shaft torques [FL, FR, RL, RR]
 
         # [J/lap] maximum amount of energy allowed to recuperate in e motor
         if self.pars_solver["series"] == 'F1':
@@ -191,6 +193,7 @@ class Lap(object):
         self.fuel_cons_cl = np.zeros(self.trackobj.no_points_cl)
         self.e_cons_cl = np.zeros(self.trackobj.no_points_cl)
         self.tire_loads = np.zeros((self.trackobj.no_points, 4))
+        self.wheel_motor_torques = np.zeros((self.trackobj.no_points, 4))
 
         if self.pars_solver["series"] == 'F1':
             self.e_rec_e_motor_max = 2e6  # F1: 2 MJ/lap
@@ -322,6 +325,58 @@ class Lap(object):
                                                       n_cl=self.n_cl,
                                                       m_e_motor=self.m_e_motor)
 
+    def __drive_torques(self, i, requested_force, a_x, mode):
+        car = self.driverobj.carobj
+        vel = self.vel_cl[i]
+        throttle = self.driverobj.throttle_pos[i]
+        if mode is None:
+            return car.calc_torque_distr_f_x(
+                f_x=requested_force, n=self.n_cl[i], throttle_pos=throttle,
+                es=self.es_cl[i], em_boost_use=self.driverobj.em_boost_use[i], vel=vel,
+            )
+
+        self.wheel_motor_torques[i] = car.wheel_drive_torques(
+            mode=mode, vel=vel, n=self.n_cl[i], a_x=a_x,
+            a_y=vel ** 2 * self.trackobj.kappa[i], mu=self.trackobj.mu[i],
+            throttle=throttle, requested_force=requested_force,
+        )
+        delivered = float(np.sum(self.wheel_motor_torques[i]))
+        requested = car.calc_m_requ(f_x=requested_force, vel=vel) if math.isfinite(requested_force) else delivered
+        return requested, 0.0, delivered
+
+    def __vectoring_resistance(self, i, a_x, drs):
+        car = self.driverobj.carobj
+        vel = self.vel_cl[i]
+        potentials = car.tire_force_pots(vel, a_x, vel ** 2 * self.trackobj.kappa[i], self.trackobj.mu[i])
+        self.tire_loads[i] = potentials[2::3]
+        return car.air_res(vel, drs) + car.roll_res(float(np.sum(self.tire_loads[i])))
+
+    def __max_vectoring_drive(self, i, a_x_max, mode):
+        """Find a drive force consistent with the load transfer it causes."""
+        car = self.driverobj.carobj
+        mass = car.pars_general["m"]
+        drs = self.trackobj.drs[i]
+        torque_per_force = car.calc_m_requ(1.0, self.vel_cl[i])
+        lower = -self.__vectoring_resistance(i, 0.0, drs) / mass
+        upper = a_x_max
+        best = np.zeros(4)
+        next_guess = upper
+        while upper - lower > 1e-3:
+            required = max(0.0, self.__vectoring_resistance(i, next_guess, drs) + mass * next_guess)
+            target = required * torque_per_force
+            _, _, delivered = self.__drive_torques(i, required, next_guess, mode)
+            if delivered >= target - 1e-7:
+                best = self.wheel_motor_torques[i].copy()
+                lower = next_guess
+            else:
+                upper = next_guess
+            next_guess = (lower + upper) / 2.0
+
+        self.__vectoring_resistance(i, lower, drs)
+        self.wheel_motor_torques[i] = best
+        delivered = float(best.sum())
+        return delivered, 0.0, delivered
+
     def __fbplus(self, v_start: float, a_x_start: float = 0.0):
         """
         Returned arrays t_cl, vel_cl, n_cl, es_cl and gear_cl are closed, the rest is unclosed.
@@ -341,6 +396,10 @@ class Lap(object):
 
         vel_lim_cl = np.append(self.trackobj.vel_lim, self.trackobj.vel_lim[0])
         self.e_rec_e_motor[:] = 0.0  # must be reset for every run
+        self.wheel_motor_torques = np.zeros((self.trackobj.no_points, 4))
+        drive_mode = self.pars_solver.get("torque_vectoring")
+        if drive_mode is not None and self.driverobj.carobj.powertrain_type != "electric":
+            raise ValueError("Torque vectoring is available only for the electric solver.")
 
         # --------------------------------------------------------------------------------------------------------------
         # SET START CONDITIONS -----------------------------------------------------------------------------------------
@@ -425,14 +484,11 @@ class Lap(object):
                                                               force_use_all_wheels=False,
                                                               limit_braking_weak_side=None)
 
-                # calculate torque distribution within the hybrid system (trying to reach the possible force f_x)
-                self.m_requ[i], self.m_eng[i], self.m_e_motor[i] = self.driverobj.carobj.\
-                    calc_torque_distr_f_x(f_x=f_x_poss,
-                                          n=self.n_cl[i],
-                                          throttle_pos=self.driverobj.throttle_pos[i],
-                                          es=self.es_cl[i],
-                                          em_boost_use=self.driverobj.em_boost_use[i],
-                                          vel=self.vel_cl[i])
+                if drive_mode is None:
+                    drive = self.__drive_torques(i, f_x_poss, a_x, drive_mode)
+                else:
+                    drive = self.__max_vectoring_drive(i, a_x_max, drive_mode)
+                self.m_requ[i], self.m_eng[i], self.m_e_motor[i] = drive
 
                 # calculate available acceleration force in powertrain
                 f_x_powert = (self.driverobj.carobj.pars_gearbox["eta_g"] * (self.m_eng[i] + self.m_e_motor[i])
@@ -457,21 +513,27 @@ class Lap(object):
                     a_x = (math.pow(vel_lim_cl[i + 1], 2)
                            - math.pow(self.vel_cl[i], 2)) / (2 * self.trackobj.stepsize)
 
-                    f_x_target = (self.driverobj.carobj.air_res(vel=self.vel_cl[i], drs=False)
-                                  + self.driverobj.carobj.roll_res(f_z_tot=float(np.sum(self.tire_loads[i])))
-                                  + self.driverobj.carobj.pars_general["m"] * a_x)
+                    drs = self.trackobj.drs[i] if drive_mode is not None else False
+                    if drive_mode is not None:
+                        resistance = self.__vectoring_resistance(i, a_x, drs)
+                    else:
+                        resistance = (self.driverobj.carobj.air_res(vel=self.vel_cl[i], drs=drs)
+                                      + self.driverobj.carobj.roll_res(f_z_tot=float(np.sum(self.tire_loads[i]))))
+                    f_x_target = resistance + self.driverobj.carobj.pars_general["m"] * a_x
 
-                    # calculate torque distribution within the hybrid system (trying to reach the possible force f_x)
-                    self.m_requ[i], self.m_eng[i], self.m_e_motor[i] = self.driverobj.carobj.\
-                        calc_torque_distr_f_x(f_x=f_x_target,
-                                              n=self.n_cl[i],
-                                              throttle_pos=self.driverobj.throttle_pos[i],
-                                              es=self.es_cl[i],
-                                              em_boost_use=self.driverobj.em_boost_use[i],
-                                              vel=self.vel_cl[i])
-
-                    # set velocity accordingly
-                    self.vel_cl[i + 1] = vel_lim_cl[i + 1]
+                    self.m_requ[i], self.m_eng[i], self.m_e_motor[i] = self.__drive_torques(
+                        i, f_x_target, a_x, drive_mode,
+                    )
+                    # Recompute speed if the requested force cannot be supplied with the updated tire loads.
+                    if drive_mode is not None:
+                        car = self.driverobj.carobj
+                        force = self.m_e_motor[i] / car.calc_m_requ(f_x=1.0, vel=self.vel_cl[i])
+                        a_x = (force - resistance) / car.pars_general["m"]
+                        self.vel_cl[i + 1] = min(vel_lim_cl[i + 1], math.sqrt(
+                            max(0.0, self.vel_cl[i] ** 2 + 2 * a_x * self.trackobj.stepsize),
+                        ))
+                    else:
+                        self.vel_cl[i + 1] = vel_lim_cl[i + 1]
 
                 # check shifting -> calculate gear and rev in the next point
                 self.gear_cl[i + 1], self.n_cl[i + 1] = self.driverobj.carobj.find_gear(vel=self.vel_cl[i + 1])
@@ -539,6 +601,8 @@ class Lap(object):
                     while math.fabs(vel_tmp - vel_tmp_old) > tol:
                         # increase counter and store previous value to be able to check for the termination criterion
                         counter += 1
+                        if drive_mode is not None and counter > 80:
+                            raise RuntimeError("Braking iteration did not converge on this centerline.")
                         vel_tmp_old = vel_tmp
 
                         # calculate lat. acceleration and forces with temporary stored velocity and previous curvature
@@ -629,6 +693,8 @@ class Lap(object):
                     # calculate the longitudinal acceleration and force required for the given velocities
                     a_x_requ = (math.pow(self.vel_cl[k + 1], 2)
                                 - math.pow(self.vel_cl[k], 2)) / (2 * self.trackobj.stepsize)
+                    if drive_mode is not None:
+                        f_x_resi = self.__vectoring_resistance(k, a_x_requ, drs_tmp)
                     f_x_requ = self.driverobj.carobj.pars_general["m"] * a_x_requ
 
                     # calculate force that must be provided by the powertrain (or brakes) to reach this acc. force
@@ -641,14 +707,9 @@ class Lap(object):
                         state."""
                         self.e_rec_e_motor[k] = 0.0
 
-                        # calculate torque distribution within the hybrid system (trying to reach possible force f_x)
-                        self.m_requ[k], self.m_eng[k], self.m_e_motor[k] = self.driverobj.carobj.\
-                            calc_torque_distr_f_x(f_x=f_x_powert,
-                                                  n=self.n_cl[k],
-                                                  throttle_pos=self.driverobj.throttle_pos[k],
-                                                  es=self.es_cl[k],
-                                                  em_boost_use=self.driverobj.em_boost_use[k],
-                                                  vel=self.vel_cl[k])
+                        self.m_requ[k], self.m_eng[k], self.m_e_motor[k] = self.__drive_torques(
+                            k, f_x_powert, a_x_requ, drive_mode,
+                        )
 
                         # check torques provided and requested
                         if not math.isclose(self.m_eng[k] + self.m_e_motor[k], self.m_requ[k]):
@@ -685,6 +746,7 @@ class Lap(object):
                         self.m_eng[k] = 0.0
                         self.m_e_motor[k] = 0.0
                         self.m_requ[k] = 0.0
+                        self.wheel_motor_torques[k] = 0.0
 
                         # energy recuperation by e motor in [J] under the assumption of e motor being able to recuperate
                         # all kinetic energy remaining after subtraction of the resistances

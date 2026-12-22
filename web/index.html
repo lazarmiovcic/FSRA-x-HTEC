@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FS Electric · Staza i torque vectoring</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>FS Electric<span class="accent">.</span></h1>
+      <p>Konfigurator staze i 2D simulacija</p>
+    </header>
+    <div class="layout">
+      <section class="panel" aria-labelledby="map-title">
+        <div class="panel-title"><h2 id="map-title">Satelitska mapa</h2><span id="point-count">0 tačaka</span></div>
+        <div id="map" aria-label="Satelitska mapa za crtanje staze"><p id="map-message">Učitavanje mape…</p></div>
+        <p class="hint">Klikni najmanje četiri tačke redom duž staze. Aplikacija zatvara krug.</p>
+        <div class="controls">
+          <button type="button" id="undo" disabled>Poništi tačku</button>
+          <button type="button" id="clear" disabled>Obriši stazu</button>
+        </div>
+        <label class="mass" for="mass">Masa sa vozačem <output id="mass-value" for="mass">300 kg</output>
+          <input type="range" id="mass" min="220" max="340" value="300" step="5">
+        </label>
+        <div class="controls">
+          <button type="button" id="simulate" class="primary" disabled>Simuliraj stazu</button>
+          <button type="button" id="example">Probna staza</button>
+          <button type="button" id="skidpad">Skidpad</button>
+          <button type="button" id="import">Uvezi CSV</button>
+          <button type="button" id="download" disabled>Izvezi CSV</button>
+          <input type="file" id="track-file" accept=".csv,text/csv,text/plain" hidden>
+        </div>
+        <div class="settings">
+          <label for="width">Širina staze [m]<input id="width" type="number" min="2" max="20" step="0.1" value="3"></label>
+          <label for="model">Model vožnje<select id="model"><option value="qss">QSS · vrijeme kruga</option><option value="dynamic">Double-track · aktivni yaw</option></select></label>
+          <label class="toggle"><input type="checkbox" id="optimize"> Minimizuj zakrivljenost putanje</label>
+        </div>
+        <p id="status" role="status" aria-live="polite"></p>
+        <section class="settings" aria-labelledby="skidpad-score-title">
+          <h3 id="skidpad-score-title">Skidpad bodovi · manual EV</h3>
+          <label>Desni mjereni krug [s]<input id="score-right" type="number" min="0.01" step="0.01"></label>
+          <label>Lijevi mjereni krug [s]<input id="score-left" type="number" min="0.01" step="0.01"></label>
+          <label>Najbrže korigovano vrijeme [s]<input id="score-best" type="number" min="0.01" step="0.01"></label>
+          <label>Oboreni čunjevi<input id="score-cones" type="number" min="0" step="1" value="0"></label>
+          <label>Dodatne kazne [s]<input id="score-penalty" type="number" min="0" step="0.01" value="0"></label>
+          <label class="toggle"><input id="score-dq" type="checkbox"> Diskvalifikacija</label>
+          <output id="score-result" aria-live="polite">Unesi mjerenja i referentno vrijeme.</output>
+          <p class="hint">FS Rules 2026 v1.1 · D4.2, D9.1, D10.1 · 50 poena.</p>
+        </section>
+      </section>
+
+      <section class="panel" aria-labelledby="replay-title">
+        <div class="panel-title"><h2 id="replay-title">2D vožnja</h2><span id="track-name"></span></div>
+        <div class="stage">
+          <svg id="replay" viewBox="0 0 640 310" role="img" aria-label="Pogled odozgo na putanju i bolid">
+            <polyline id="track-edge" fill="none"/>
+            <polyline id="track-surface" fill="none"/>
+            <polyline id="left-boundary" class="boundary" fill="none"/>
+            <polyline id="right-boundary" class="boundary" fill="none"/>
+            <polyline id="centerline" fill="none"/>
+            <path id="skidpad-outlines" class="boundary" fill="none"/>
+            <polyline id="trail" fill="none"/>
+            <circle id="start" r="4" visibility="hidden"/>
+            <g id="car" visibility="hidden">
+              <path d="M-12 -6 H-7 V-4 H5 L11 -2 L13 0 L11 2 L5 4 H-7 V6 H-12 Z"/>
+              <rect id="wheel-0" x="3" y="-8" width="6" height="4" rx="1"/>
+              <rect id="wheel-1" x="3" y="4" width="6" height="4" rx="1"/>
+              <rect id="wheel-2" x="-9" y="-8" width="6" height="4" rx="1"/>
+              <rect id="wheel-3" x="-9" y="4" width="6" height="4" rx="1"/>
+            </g>
+          </svg>
+          <p id="empty">Iscrtaj stazu ili izaberi probnu stazu.</p>
+        </div>
+        <div class="controls replay-controls">
+          <button type="button" class="primary" id="play" disabled>Pokreni</button>
+          <button type="button" id="restart" disabled>Od početka</button>
+          <label class="toggle"><input type="checkbox" id="tv" checked disabled> Torque vectoring</label>
+          <output id="elapsed" aria-label="Vrijeme animacije">0,0 s</output>
+        </div>
+        <div class="metrics">
+          <div><span id="lap-label">Krug</span><strong id="lap">—</strong></div>
+          <div><span>Razlika prema fiksnoj</span><strong id="delta">—</strong></div>
+          <div><span>Brzina</span><strong id="speed">—</strong></div>
+          <div><span>Snaga baterije</span><strong id="power">—</strong></div>
+          <div><span>Moment skretanja</span><strong id="yaw">—</strong></div>
+        </div>
+        <p id="model-note" class="hint" hidden></p>
+        <p id="tire-note" class="hint" hidden></p>
+        <div class="torques" aria-label="Pogonski momenti na točkovima">
+          <div><div><span>Prednji lijevi</span><output id="torque-label-0">—</output></div><progress id="torque-0" max="1" value="0"></progress></div>
+          <div><div><span>Prednji desni</span><output id="torque-label-1">—</output></div><progress id="torque-1" max="1" value="0"></progress></div>
+          <div><div><span>Zadnji lijevi</span><output id="torque-label-2">—</output></div><progress id="torque-2" max="1" value="0"></progress></div>
+          <div><div><span>Zadnji desni</span><output id="torque-label-3">—</output></div><progress id="torque-3" max="1" value="0"></progress></div>
+        </div>
+        <p class="hint">Fiksna raspodjela daje 25% momenta po točku. Obje vožnje koriste isti model bolida i limit snage.</p>
+      </section>
+    </div>
+    <section class="panel endurance" aria-labelledby="endurance-title">
+      <div class="panel-title"><h2 id="endurance-title">Endurance · izbor baterije</h2><span>Elektrotermalni QSS proračun</span></div>
+      <div class="endurance-controls">
+        <label for="dry-mass">Masa bez baterije [kg]<input id="dry-mass" type="number" min="180" max="330" value="265" step="1"></label>
+        <label for="endurance-km">Dužina vožnje [km]<input id="endurance-km" type="number" min="0.2" max="30" value="22" step="0.1"></label>
+        <button type="button" class="primary" id="endurance-run">Uporedi pakete</button>
+      </div>
+      <p class="hint">Koristi posljednju izračunatu putanju ili probnu stazu. Ćelije i hlađenje imaju ilustrativne parametre.</p>
+      <p id="endurance-status" role="status" aria-live="polite"></p>
+      <div id="endurance-results" hidden>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Paket</th><th>Kapacitet</th><th>Masa paketa</th><th>Pređeno</th><th>Vrijeme</th><th>Potrošnja</th><th>Završni SoC</th><th>Maks. T</th><th>Ishod</th></tr></thead>
+          <tbody id="endurance-rows"></tbody>
+        </table></div>
+        <label for="pack-history" class="history-label">Istorija paketa <select id="pack-history"></select></label>
+        <svg id="pack-plot" viewBox="0 0 700 190" role="img" aria-label="Stanje napunjenosti i temperatura baterije po kilometru"></svg>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

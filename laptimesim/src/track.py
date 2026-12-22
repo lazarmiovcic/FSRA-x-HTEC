@@ -2,7 +2,6 @@ import numpy as np
 import math
 import matplotlib.pyplot as plt
 import json
-import trajectory_planning_helpers as tph
 import configparser
 
 
@@ -204,6 +203,8 @@ class Track(object):
         curvature calculation and curvature smoothing. The workflow is based on a spline representation of the
         raceline. Raceline is an unclosed array containing x and y coords: [x, y]. stepsize_des is the desired stepsize
         after interpolation. Curvature is in rad/m."""
+
+        import trajectory_planning_helpers as tph
 
         # get spline coefficients (use inserted raceline as basis for the splines)
         raceline_cl = np.vstack((self.raceline, self.raceline[0]))
